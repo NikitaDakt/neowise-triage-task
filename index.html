@@ -5,31 +5,247 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Входящие заявки</title>
   <style>
-    body { max-width: 40rem; margin: 2rem auto; padding: 0 1rem; font: 1rem/1.5 system-ui, sans-serif; }
-    textarea { box-sizing: border-box; display: block; width: 100%; margin: .5rem 0; padding: .5rem; font: inherit; }
-    button { padding: .4rem .8rem; font: inherit; }
-    pre { white-space: pre-wrap; }
+    :root {
+      color-scheme: light;
+      --border: #d0d7de;
+      --bg-muted: #f6f8fa;
+      --text: #1f2328;
+      --text-muted: #59636e;
+      --ok-bg: #dafbe1;
+      --ok-border: #4ac26b;
+      --warn-bg: #fff8c5;
+      --warn-border: #d4a72c;
+      --err-bg: #ffebe9;
+      --err-border: #cf222e;
+    }
+
+    body {
+      max-width: 42rem;
+      margin: 2rem auto;
+      padding: 0 1rem;
+      color: var(--text);
+      font: 1rem/1.5 system-ui, -apple-system, sans-serif;
+    }
+
+    label {
+      display: block;
+      font-weight: 600;
+    }
+
+    textarea {
+      box-sizing: border-box;
+      display: block;
+      width: 100%;
+      margin: 0.5rem 0 0.75rem;
+      padding: 0.6rem;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font: inherit;
+    }
+
+    button {
+      padding: 0.5rem 1rem;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--bg-muted);
+      font: inherit;
+      cursor: pointer;
+    }
+
+    #result {
+      margin-top: 1.25rem;
+    }
+
+    #status {
+      margin: 0 0 0.75rem;
+      padding: 0.65rem 0.85rem;
+      border-radius: 6px;
+      border: 1px solid transparent;
+    }
+
+    #status:empty {
+      display: none;
+    }
+
+    #status[data-state="loading"] {
+      background: var(--bg-muted);
+      border-color: var(--border);
+    }
+
+    #status[data-state="ready"] {
+      background: var(--ok-bg);
+      border-color: var(--ok-border);
+    }
+
+    #status[data-state="manual_review"],
+    #status[data-state="invalid_input"] {
+      background: var(--warn-bg);
+      border-color: var(--warn-border);
+    }
+
+    #status[data-state="error"] {
+      background: var(--err-bg);
+      border-color: var(--err-border);
+    }
+
+    .ready-details {
+      padding: 0.85rem;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--bg-muted);
+    }
+
+    .topic-row {
+      margin: 0 0 0.75rem;
+    }
+
+    .topic-label {
+      color: var(--text-muted);
+    }
+
+    #draft {
+      margin: 0.5rem 0 0;
+      padding: 0.65rem 0.75rem;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: #fff;
+      white-space: pre-wrap;
+    }
   </style>
 </head>
 <body>
   <h1>Входящие заявки</h1>
-  <form>
+  <form id="triage-form">
     <label for="message">Текст заявки</label>
-    <textarea id="message" rows="4"></textarea>
+    <textarea id="message" rows="4" placeholder="Вставьте текст обращения клиента"></textarea>
     <button type="submit">Разобрать заявку</button>
   </form>
-  <pre id="result" aria-live="polite"></pre>
+
+  <section id="result" aria-live="polite">
+    <p id="status" data-state="idle"></p>
+    <div id="ready-details" class="ready-details" hidden>
+      <p class="topic-row">
+        <span class="topic-label">Тема: </span>
+        <strong id="topic"></strong>
+      </p>
+      <p class="topic-row">
+        <span class="topic-label">Черновик ответа</span>
+      </p>
+      <p id="draft"></p>
+    </div>
+  </section>
+
   <script type="module">
-    const form = document.querySelector("form");
-    const result = document.querySelector("#result");
+    const TOPIC_LABELS = {
+      delivery: "Доставка (delivery)",
+      pricing: "Стоимость (pricing)",
+      other: "Другое (other)",
+    };
+
+    const form = document.querySelector("#triage-form");
+    const messageInput = document.querySelector("#message");
+    const statusEl = document.querySelector("#status");
+    const readyDetailsEl = document.querySelector("#ready-details");
+    const topicEl = document.querySelector("#topic");
+    const draftEl = document.querySelector("#draft");
+
+    let activeController = null;
+    let latestRequestId = 0;
+
+    function clearDraftView() {
+      topicEl.textContent = "";
+      draftEl.textContent = "";
+      readyDetailsEl.hidden = true;
+    }
+
+    function render(viewState) {
+      statusEl.dataset.state = viewState.kind;
+
+      switch (viewState.kind) {
+        case "idle":
+          statusEl.textContent = "";
+          clearDraftView();
+          break;
+        case "loading":
+          statusEl.textContent = "Разбираем заявку...";
+          clearDraftView();
+          break;
+        case "ready":
+          statusEl.textContent = "Черновик готов";
+          topicEl.textContent = TOPIC_LABELS[viewState.topic] ?? viewState.topic;
+          draftEl.textContent = viewState.draft;
+          readyDetailsEl.hidden = false;
+          break;
+        case "manual_review":
+          statusEl.textContent = "Не удалось разобрать заявку автоматически. Передайте заявку на ручной разбор.";
+          clearDraftView();
+          break;
+        case "invalid_input":
+          statusEl.textContent = "Введите текст заявки перед отправкой.";
+          clearDraftView();
+          break;
+        case "error":
+          statusEl.textContent = "Ошибка соединения с сервером. Разберите заявку вручную.";
+          clearDraftView();
+          break;
+      }
+    }
+
+    render({ kind: "idle" });
+
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
-      const reply = await fetch("/api/triage", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: document.querySelector("#message").value }),
-      });
-      result.textContent = JSON.stringify(await reply.json(), null, 2);
+
+      if (activeController) {
+        activeController.abort();
+      }
+      const controller = new AbortController();
+      activeController = controller;
+      const requestId = ++latestRequestId;
+
+      render({ kind: "loading" });
+
+      try {
+        const reply = await fetch("/api/triage", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text: messageInput.value }),
+          signal: controller.signal,
+        });
+
+        const payload = await reply.json();
+        if (requestId !== latestRequestId) {
+          return;
+        }
+
+        if (reply.status === 400 && payload?.status === "invalid_input") {
+          render({ kind: "invalid_input" });
+          return;
+        }
+
+        if (
+          reply.ok &&
+          payload?.status === "ready" &&
+          typeof payload.topic === "string" &&
+          typeof payload.draft === "string" &&
+          payload.draft.trim().length > 0
+        ) {
+          render({ kind: "ready", topic: payload.topic, draft: payload.draft });
+          return;
+        }
+
+        if (reply.ok && payload?.status === "manual_review") {
+          render({ kind: "manual_review" });
+          return;
+        }
+
+        render({ kind: "error" });
+      } catch (error) {
+        if (error?.name === "AbortError" || requestId !== latestRequestId) {
+          return;
+        }
+        render({ kind: "error" });
+      }
     });
   </script>
 </body>
